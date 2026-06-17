@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Planificateur & Stock - Supabase</title>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            margin: 0;
+            padding: 20px;
+            background-color: #f4f7f6;
+            color: #333;
+            max-width: 1200px;
+            margin: auto;
+        }
+        h1 { text-align: center; color: #2c3e50; }
+        .status { text-align: center; margin-bottom: 20px; font-weight: bold; color: #3498db; }
+        
+        /* Section Inventaire */
+        .inventory-card {
+            background: white; padding: 20px; border-radius: 10px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.05); margin-bottom: 20px; border-top: 4px solid #e67e22;
+        }
+        .inventory-card h2 { margin-top: 0; font-size: 1.3em; color: #d35400; }
+        .inventory-form { display: flex; gap: 10px; margin-bottom: 15px; flex-wrap: wrap; }
+        .inventory-form input[type="text"] { flex: 2; min-width: 200px; }
+        .inventory-form input[type="number"] { flex: 1; min-width: 100px; }
+        .inventory-list { list-style: none; padding: 0; margin: 0; }
+        .inventory-list li {
+            display: flex; justify-content: space-between; align-items: center;
+            padding: 10px; background: #f9f9f9; margin-bottom: 5px; border-radius: 5px;
+        }
+        .btn-delete { background-color: #e74c3c; padding: 5px 10px; }
+        .btn-delete:hover { background-color: #c0392b; }
+
+        /* Section Contrôles */
+        .controls {
+            background: white; padding: 20px; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.05);
+            margin-bottom: 20px; display: flex; flex-wrap: wrap; gap: 15px; align-items: center; justify-content: center;
+        }
+        
+        input, select { padding: 10px; border: 1px solid #ccc; border-radius: 5px; box-sizing: border-box; }
+        select { width: 100%; cursor: pointer; }
+        button {
+            padding: 10px 20px; background-color: #27ae60; color: white; border: none;
+            border-radius: 5px; cursor: pointer; font-weight: bold; transition: 0.2s;
+        }
+        button:hover { background-color: #2ecc71; }
+        button:disabled { background-color: #95a5a6; cursor: not-allowed; }
+
+        /* Calendrier */
+        .calendar { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 20px; }
+        .day-card { background: white; padding: 20px; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.05); border-top: 4px solid #3498db; }
+        .day-title { font-size: 1.2em; font-weight: bold; color: #2c3e50; margin-bottom: 15px; border-bottom: 2px solid #ecf0f1; padding-bottom: 10px; text-transform: capitalize; }
+        .meal-section { margin-bottom: 15px; }
+        .meal-section label { display: block; font-size: 0.9em; color: #7f8c8d; margin-bottom: 5px; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <h1>🍽️ Planificateur Cloud (Supabase)</h1>
+    <div id="status" class="status">Chargement des données depuis Supabase... ⏳</div>
+
+    <div class="inventory-card">
+        <h2>📦 Mes Repas Disponibles</h2>
+        <div class="inventory-form">
+            <input type="text" id="meal-name" placeholder="Nom du repas (ex: Lasagnes)">
+            <input type="number" id="meal-qty" placeholder="Nb de portions" min="1" value="1">
+            <button id="add-btn" onclick="addInventoryItem()" disabled>Ajouter au stock</button>
+        </div>
+        <ul id="inventory-list" class="inventory-list"></ul>
+    </div>
+
+    <div class="controls">
+        <label for="start-date">Du :</label>
+        <input type="date" id="start-date" onchange="renderCalendar()">
+        
+        <label for="end-date">Au :</label>
+        <input type="date" id="end-date" onchange="renderCalendar()">
+    </div>
+
+    <div id="calendar" class="calendar"></div>
+
+    <script>
+        // --- 1. INITIALISATION SUPABASE ---
+        const supabaseUrl = 'https://grsldjaejsxdavwhegmf.supabase.co'; 
+        const supabaseKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imdyc2xkamFlanN4ZGF2d2hlZ21mIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODE3MDY3MTgsImV4cCI6MjA5NzI4MjcxOH0.lbm3S1r3fe34ewEdGj014acOZMy3vjRBx50dnva4kdA'; 
+        
+        // CORRECTION : Changement de nom pour éviter l'erreur de redéclaration
+        const supabaseClient = supabase.createClient(supabaseUrl, supabaseKey);
+
+        // Variables locales pour stocker les données en mémoire
+        let mealData = {}; 
+        let inventory = {};
+
+        // --- 2. GESTION DES DATES ---
+        const today = new Date();
+        const nextWeek = new Date(today);
+        nextWeek.setDate(today.getDate() + 6);
+
+        const formatDate = (date) => {
+            const d = new Date(date);
+            let m = '' + (d.getMonth() + 1), day = '' + d.getDate();
+            if (m.length < 2) m = '0' + m;
+            if (day.length < 2) day = '0' + day;
+            return [d.getFullYear(), m, day].join('-');
+        };
+
+        document.getElementById('start-date').value = formatDate(today);
+        document.getElementById('end-date').value = formatDate(nextWeek);
+
+        // --- 3. COMMUNICATION AVEC SUPABASE ---
+        async function fetchInitialData() {
+            try {
+                // Récupération de l'inventaire
+                const { data: invData, error: invError } = await supabaseClient.from('inventory').select('*');
+                if (invError) throw invError;
+                
+                inventory = {};
+                invData.forEach(item => inventory[item.name] = item.quantity);
+
+                // Récupération des repas
+                const { data: mealsData, error: mealsError } = await supabaseClient.from('meals').select('*');
+                if (mealsError) throw mealsError;
+
+                mealData = {};
+                mealsData.forEach(item => {
+                    mealData[item.date] = { midi: item.midi || '', soir: item.soir || '' };
+                });
+
+                document.getElementById('status').innerText = "✅ Connecté à Supabase";
+                document.getElementById('add-btn').disabled = false;
+                renderAll();
+
+            } catch (error) {
+                console.error("Erreur de connexion:", error);
+                document.getElementById('status').innerText = "❌ Erreur de connexion à Supabase. Vérifiez la console.";
+                document.getElementById('status').style.color = "#e74c3c";
+            }
+        }
+
+        async function addInventoryItem() {
+            const name = document.getElementById('meal-name').value.trim();
+            const qty = parseInt(document.getElementById('meal-qty').value);
+            
+            if (name && qty > 0) {
+                const newQty = (inventory[name] || 0) + qty;
+                
+                // Mise à jour de l'interface instantanément (Optimistic UI)
+                inventory[name] = newQty;
+                document.getElementById('meal-name').value = '';
+                document.getElementById('meal-qty').value = '1';
+                renderAll();
+
+                // Envoi à Supabase en arrière-plan
+                await supabaseClient.from('inventory').upsert({ name: name, quantity: newQty });
+            }
+        }
+
+        async function removeInventoryItem(name) {
+            if(confirm(`Voulez-vous supprimer "${name}" de votre liste ?`)) {
+                // Mise à jour locale
+                delete inventory[name];
+                for (let date in mealData) {
+                    if (mealData[date].midi === name) mealData[date].midi = '';
+                    if (mealData[date].soir === name) mealData[date].soir = '';
+                }
+                renderAll();
+
+                // Envoi à Supabase
+                await supabaseClient.from('inventory').delete().eq('name', name);
+                
+                // Mettre à jour les jours modifiés en BDD
+                for (let date in mealData) {
+                     await supabaseClient.from('meals').upsert({
+                         date: date, 
+                         midi: mealData[date].midi, 
+                         soir: mealData[date].soir
+                     });
+                }
+            }
+        }
+
+        async function handleSelect(dateStr, mealType, value) {
+            if (!mealData[dateStr]) mealData[dateStr] = { midi: '', soir: '' };
+            mealData[dateStr][mealType] = value;
+            
+            // Recharger l'interface pour mettre à jour les comptes restants
+            renderAll(); 
+
+            // Sauvegarde dans Supabase
+            await supabaseClient.from('meals').upsert({
+                date: dateStr,
+                midi: mealData[dateStr].midi,
+                soir: mealData[dateStr].soir
+            });
+        }
+
+        // --- 4. LOGIQUE D'AFFICHAGE ---
+        function getUsedCount(mealName) {
+            let count = 0;
+            for (let date in mealData) {
+                if (mealData[date].midi === mealName) count++;
+                if (mealData[date].soir === mealName) count++;
+            }
+            return count;
+        }
+
+        function renderInventory() {
+            const list = document.getElementById('inventory-list');
+            list.innerHTML = '';
+            let hasItems = false;
+            
+            for (let meal in inventory) {
+                hasItems = true;
+                const total = inventory[meal];
+                const used = getUsedCount(meal);
+                const remaining = total - used;
+                
+                const li = document.createElement('li');
+                li.innerHTML = `
+                    <span><strong>${meal}</strong> (Reste: ${remaining} sur ${total})</span>
+                    <button class="btn-delete" onclick="removeInventoryItem('${meal}')">❌</button>
+                `;
+                list.appendChild(li);
+            }
+            if (!hasItems) list.innerHTML = '<li style="color:#7f8c8d;">Inventaire vide.</li>';
+        }
+
+        function generateSelectHTML(dateKey, mealType, currentValue) {
+            let optionsHtml = `<option value="">-- Ne rien prévoir --</option>`;
+            for (let meal in inventory) {
+                const total = inventory[meal];
+                const used = getUsedCount(meal);
+                const remaining = total - used;
+                
+                if (remaining > 0 || currentValue === meal) {
+                    const isSelected = currentValue === meal ? 'selected' : '';
+                    optionsHtml += `<option value="${meal}" ${isSelected}>${meal} (Reste: ${remaining})</option>`;
+                }
+            }
+            return `<select onchange="handleSelect('${dateKey}', '${mealType}', this.value)">${optionsHtml}</select>`;
+        }
+
+        function renderCalendar() {
+            const startStr = document.getElementById('start-date').value;
+            const endStr = document.getElementById('end-date').value;
+            const calendarDiv = document.getElementById('calendar');
+            calendarDiv.innerHTML = ''; 
+
+            if (!startStr || !endStr) return;
+
+            const start = new Date(startStr);
+            const end = new Date(endStr);
+
+            let currentDate = new Date(start);
+            while (currentDate <= end) {
+                const dateKey = formatDate(currentDate);
+                const displayDate = currentDate.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+                const dayMeals = mealData[dateKey] || { midi: '', soir: '' };
+
+                const card = document.createElement('div');
+                card.className = 'day-card';
+                card.innerHTML = `
+                    <div class="day-title">${displayDate}</div>
+                    <div class="meal-section">
+                        <label>☀️ Midi</label>
+                        ${generateSelectHTML(dateKey, 'midi', dayMeals.midi)}
+                    </div>
+                    <div class="meal-section">
+                        <label>🌙 Soir</label>
+                        ${generateSelectHTML(dateKey, 'soir', dayMeals.soir)}
+                    </div>
+                `;
+                calendarDiv.appendChild(card);
+                currentDate.setDate(currentDate.getDate() + 1);
+            }
+        }
+
+        function renderAll() {
+            renderInventory();
+            renderCalendar();
+        }
+
+        // --- 5. DÉMARRAGE ---
+        // On charge les données Supabase au chargement de la page
+        fetchInitialData();
+    </script>
+</body>
+</html>
